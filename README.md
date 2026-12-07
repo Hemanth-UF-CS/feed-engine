@@ -19,7 +19,7 @@ A distributed feed generation service modelled after Reddit/Twitter-style social
           │  consumer [1]   │          │  consumer [2]   │  ← same group,
           │  post.created   │          │  post.interact  │    partitions split
           │                 │          │                 │
-          │ GetFollowers()  │          │ IncrLikes()     │
+          │ GetFollowers()  │          │ ApplyLike()     │
           │ Redis ZADD ×N   │          │                 │
           └────────┬────────┘          └────────┬────────┘
                    │                            │
@@ -35,7 +35,7 @@ A distributed feed generation service modelled after Reddit/Twitter-style social
 | Kafka fan-out (not synchronous) | A post by a user with 10k followers would block the API for seconds if fan-out were synchronous; Kafka decouples it |
 | Redis sorted set per user | O(log N) write per follower, O(log N + limit) read; no full table scan on feed load |
 | Feed trimmed to 1 000 entries | Prevents unbounded Redis memory growth; old posts fall off naturally |
-| Idempotent consumers | Kafka delivers at-least-once; `processed_events` table with `ON CONFLICT DO NOTHING` makes every event safe to replay |
+| Replay-safe consumers | Kafka offsets are committed after handling. Like increments and their deduplication markers share one PostgreSQL statement. Redis sorted-set members are keyed by post ID, so retrying a partial fan-out safely reapplies completed writes. |
 | Two consumer replicas | Kafka distributes partitions across the group — horizontal scale without code changes |
 
 ## Endpoints
@@ -103,6 +103,12 @@ done
 curl -s "localhost:8080/feed/2?limit=50" | jq '.total'
 ```
 
+## Delivery limitations
+
+- An unavailable PostgreSQL or Redis instance pauses the affected reader while it retries its current event. Malformed events are logged and skipped.
+- The follower list is queried again on a retry. A fan-out interrupted by a membership change can reach a different set of recipients.
+- Post creation and Kafka publication are separate writes. A transactional outbox is still needed to recover a post event if the API cannot publish it.
+
 ## Tech
 
-Go 1.21 · gorilla/mux · segmentio/kafka-go · go-redis/v9 · jackc/pgx/v5 · Docker Compose · Kafka (KRaft) · Redis 7 · PostgreSQL 16
+Go 1.26 · gorilla/mux · segmentio/kafka-go · go-redis/v9 · jackc/pgx/v5 · Docker Compose · Kafka (KRaft) · Redis 7 · PostgreSQL 16

@@ -8,6 +8,17 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: feed
+          POSTGRES_PASSWORD: feed
+          POSTGRES_DB: feed
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U feed"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -17,7 +28,9 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go build ./...
-      - run: go test ./...
+      - run: go test -race ./...
+        env:
+          FEED_TEST_POSTGRES_DSN: postgres://feed:feed@localhost:5432/feed?sslmode=disable
 
   end-to-end:
     runs-on: ubuntu-latest
