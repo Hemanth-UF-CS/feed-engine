@@ -33,7 +33,7 @@ func feedKey(userID int) string {
 // Trims the feed to maxFeedSize entries so memory stays bounded.
 func (c *Cache) AddToFeed(ctx context.Context, userID, postID int, score float64) error {
 	key := feedKey(userID)
-	pipe := c.rdb.Pipeline()
+	pipe := c.rdb.TxPipeline()
 	pipe.ZAdd(ctx, key, redis.Z{Score: score, Member: strconv.Itoa(postID)})
 	// Keep only the top maxFeedSize newest entries
 	pipe.ZRemRangeByRank(ctx, key, 0, int64(-maxFeedSize-1))

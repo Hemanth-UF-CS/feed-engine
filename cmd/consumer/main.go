@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"os/signal"
@@ -41,49 +42,29 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	// Consumer for post.created events
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		c := kafka.NewConsumer(models.EventPostCreated, "feed-consumer-posts")
-		defer c.Close()
-		log.Println("[consumer] listening on topic:", models.EventPostCreated)
-		for {
-			msg, err := c.ReadMessage(ctx)
-			if err != nil {
-				if ctx.Err() != nil {
-					return // shutdown
+	for _, subscription := range []struct {
+		topic, group string
+		handle       func(context.Context, []byte) error
+	}{
+		{models.EventPostCreated, "feed-consumer-posts", worker.HandlePostCreated},
+		{models.EventPostInteraction, "feed-consumer-interactions", worker.HandleInteraction},
+	} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c := kafka.NewConsumer(subscription.topic, subscription.group)
+			defer c.Close()
+			log.Println("[consumer] listening on topic:", subscription.topic)
+			c.Run(ctx, subscription.topic, func(ctx context.Context, value []byte) error {
+				err := subscription.handle(ctx, value)
+				if errors.Is(err, fanout.ErrInvalidEvent) {
+					log.Printf("[consumer] discard malformed event on %s: %v", subscription.topic, err)
+					return nil
 				}
-				log.Printf("[consumer] read error: %v", err)
-				continue
-			}
-			if err := worker.HandlePostCreated(ctx, msg.Value); err != nil {
-				log.Printf("[consumer] handle post.created: %v", err)
-			}
-		}
-	}()
-
-	// Consumer for post.interaction events
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		c := kafka.NewConsumer(models.EventPostInteraction, "feed-consumer-interactions")
-		defer c.Close()
-		log.Println("[consumer] listening on topic:", models.EventPostInteraction)
-		for {
-			msg, err := c.ReadMessage(ctx)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				log.Printf("[consumer] read error: %v", err)
-				continue
-			}
-			if err := worker.HandleInteraction(ctx, msg.Value); err != nil {
-				log.Printf("[consumer] handle post.interaction: %v", err)
-			}
-		}
-	}()
+				return err
+			})
+		}()
+	}
 
 	log.Println("[consumer] started — waiting for events (Ctrl+C to stop)")
 	wg.Wait()

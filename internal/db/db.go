@@ -100,11 +100,6 @@ func (d *DB) GetPost(ctx context.Context, id int) (*models.Post, error) {
 	return p, err
 }
 
-func (d *DB) IncrementLikes(ctx context.Context, postID int) error {
-	_, err := d.pool.Exec(ctx, `UPDATE posts SET likes=likes+1 WHERE id=$1`, postID)
-	return err
-}
-
 // GetPostsByIDs returns posts for the given IDs, preserving order.
 func (d *DB) GetPostsByIDs(ctx context.Context, ids []int) (map[int]*models.Post, error) {
 	if len(ids) == 0 {
@@ -130,12 +125,30 @@ func (d *DB) GetPostsByIDs(ctx context.Context, ids []int) (map[int]*models.Post
 
 // --- Idempotency ---
 
-// MarkProcessed inserts event_id; returns false if already processed.
-func (d *DB) MarkProcessed(ctx context.Context, eventID string) (bool, error) {
-	tag, err := d.pool.Exec(ctx,
+// IsProcessed reports whether the post fan-out already completed.
+func (d *DB) IsProcessed(ctx context.Context, eventID string) (bool, error) {
+	var done bool
+	err := d.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT FROM processed_events WHERE event_id=$1)`, eventID).Scan(&done)
+	return done, err
+}
+
+// MarkProcessed records a completed fan-out.
+func (d *DB) MarkProcessed(ctx context.Context, eventID string) error {
+	_, err := d.pool.Exec(ctx,
 		`INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING`, eventID)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() > 0, nil
+	return err
+}
+
+// ApplyLike claims the event and increments the counter in the same database
+// statement. A concurrent replay cannot claim the same event twice.
+func (d *DB) ApplyLike(ctx context.Context, eventID string, postID int) error {
+	_, err := d.pool.Exec(ctx, `
+		WITH claimed AS (
+			INSERT INTO processed_events (event_id) VALUES ($1)
+			ON CONFLICT DO NOTHING RETURNING event_id
+		)
+		UPDATE posts SET likes=likes+1
+		WHERE id=$2 AND EXISTS (SELECT FROM claimed)`, eventID, postID)
+	return err
 }
